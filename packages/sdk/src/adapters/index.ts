@@ -30,6 +30,7 @@ export type {
   ProviderCallOptions,
   SemanticCacheConfig,
   SemanticCacheStats,
+  SafetyStats,
 } from "./cloud";
 
 export interface AdapterResolveOptions {

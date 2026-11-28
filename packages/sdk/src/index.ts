@@ -81,7 +81,9 @@ export type {
   ProviderCallOptions,
   SemanticCacheConfig,
   SemanticCacheStats,
+  SafetyStats,
 } from "./adapters";
+export type { SafetyBodyShape, SafetyConfig, SafetyModerator } from "./safety-client";
 
 // Re-export the pure, I/O-free enforcement decision core
 export { decide } from "./enforcement";

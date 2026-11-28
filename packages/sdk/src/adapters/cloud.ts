@@ -24,6 +24,13 @@ import * as crypto from "crypto";
 import { DurableCloudOutbox, type DurableQueuedCostEvent } from "./cloud-outbox";
 import type { CapturedRequest } from "../request-capture";
 import { SHARED_EXACT_CACHE_KEY_VERSION, sharedExactCacheKey } from "../shared-cache";
+import {
+  applySafetyChecks,
+  safetyDecisionBody,
+  safetyShapeFor,
+  type SafetyBodyShape,
+  type SafetyConfig,
+} from "../safety-client";
 
 export interface CloudAdapterConfig {
   apiKey: string;
@@ -56,6 +63,13 @@ export interface CloudAdapterConfig {
   budgetPolicyPollIntervalMs?: number;
   /** Opt-in process-local semantic cache. No prompt content is sent to trAIce. */
   semanticCache?: SemanticCacheConfig;
+  /**
+   * How safety-check rules with a moderation check call a moderation endpoint
+   * (enforcement protocol 6): your own function, or OpenAI with your key.
+   * Without either, a moderation rule's `onError` choice applies to every call.
+   * Personal data, secrets and prompt-injection checks need no configuration.
+   */
+  safety?: SafetyConfig;
 }
 
 export interface SemanticCacheConfig {
@@ -95,6 +109,11 @@ export interface ExactCacheContext {
   semanticCacheText?: string;
   /** Stable, non-secret cohort key such as a tenant or account ID. Omit for per-request assignment. */
   rolloutKey?: string;
+  /**
+   * The request shape safety checks read, when the SDK cannot tell from the request:
+   * `openai_chat`, `anthropic_messages`, `openai_responses` or `openai_embeddings`.
+   */
+  safetyShape?: SafetyBodyShape;
 }
 
 export type RequestEnforcementContext = ExactCacheContext;
@@ -135,7 +154,8 @@ export type EnforcementErrorContext = {
     | "rate_limit_acquire"
     | "rate_limit_usage"
     | "strict_cap_check"
-    | "load_balance";
+    | "load_balance"
+    | "safety_check";
   status?: number;
 };
 
@@ -173,7 +193,7 @@ export type BudgetAdvice = {
   matches: BudgetPolicyMatch[];
 };
 
-export type BlockingRuleAction = "DENY" | "CAP_RETRIES" | "RATE_LIMIT";
+export type BlockingRuleAction = "DENY" | "CAP_RETRIES" | "RATE_LIMIT" | "SAFETY_CHECK";
 export type ModelRuleAction = "SWAP" | "DOWNGRADE" | "FALLBACK" | "ROUTE";
 
 export interface EnforcementEvidence {
@@ -205,7 +225,9 @@ export class TraiceEnforcementError extends Error {
           ? `Request denied by trAIce rule: ${ruleName}`
           : action === "RATE_LIMIT"
             ? `Rate limit reached: ${ruleName}`
-            : `Retry cap reached: ${ruleName}`),
+            : action === "SAFETY_CHECK"
+              ? `Request blocked by trAIce safety check: ${ruleName}`
+              : `Retry cap reached: ${ruleName}`),
     );
     this.name = "TraiceEnforcementError";
   }
@@ -222,6 +244,18 @@ export class TraiceEnforcementError extends Error {
       ...(this.retryAfterMs != null ? { retryAfterMs: this.retryAfterMs } : {}),
     };
   }
+}
+
+/** Process-local counts for safety-check rules (enforcement protocol v6). */
+export interface SafetyStats {
+  /** Requests where at least one safety rule found something. */
+  checked: number;
+  /** Requests an active rule redacted, blocked or flagged. */
+  redacted: number;
+  blocked: number;
+  flagged: number;
+  /** Requests safety rules matched whose shape the checks cannot read (pass `safetyShape`). */
+  uninspected: number;
 }
 
 /** Process-local counts for rate-limit rules (enforcement protocol v3). */
@@ -548,6 +582,8 @@ export class CloudAdapter implements CostAdapter {
   private readonly loadBalanceCooling = new Map<string, LoadBalanceCooling>();
   private readonly loadBalanceByAlias = new Map<string, number>();
   private loadBalanceStats = { calls: 0, switches: 0, exhausted: 0 };
+  private readonly safetyConfig: SafetyConfig | undefined;
+  private safetyStats: SafetyStats = { checked: 0, redacted: 0, blocked: 0, flagged: 0, uninspected: 0 };
   /** Set by a 403 or 409 from the shared semantic cache; cleared by the next rules poll. */
   private sharedSemanticCacheSuspended = false;
   private sharedSemanticCacheHits = 0;
@@ -585,6 +621,7 @@ export class CloudAdapter implements CostAdapter {
 
   constructor(config: CloudAdapterConfig) {
     this.apiKey = config.apiKey;
+    this.safetyConfig = config.safety;
     this.endpoint = config.endpoint ?? "https://runtraice.com/api/v1/events";
     this.batchSize = Math.max(1, Math.floor(config.batchSize ?? 50));
     this.maxQueueSize = Math.max(1, Math.floor(config.maxQueueSize ?? 1000));
@@ -792,6 +829,9 @@ export class CloudAdapter implements CostAdapter {
     if (context.bypass || !this.enforcementEnabled || !this.rulesAreFresh()) {
       return this.enforceRules(request, providerCall, context);
     }
+    // Safety checks (protocol v6) run before every other rule, so the cache key and the
+    // provider call see the redacted request; a block throws before any provider call.
+    request = await this.applySafety(request, context);
     // Rate limits (protocol v3) are counted by trAIce before any other rule runs.
     let limits: RateLimitMatch[] = [];
     try {
@@ -824,6 +864,51 @@ export class CloudAdapter implements CostAdapter {
       this.reportRateLimitUsage(limits, response, request.model, context);
     }
     return response;
+  }
+
+  /** Process-local counts for safety-check rules. */
+  getSafetyStats(): SafetyStats {
+    return { ...this.safetyStats };
+  }
+
+  /**
+   * Runs every matching safety-check rule on the request. Posts one decision per
+   * rule that found something (outcome and finding counts, never text) and
+   * returns the request to send on, redacted when an active rule redacted it.
+   */
+  private async applySafety<R extends ExactCacheRequest>(request: R, context: RequestEnforcementContext): Promise<R> {
+    if (!this.rules.some((rule) => rule.action === "SAFETY_CHECK")) return request;
+    let run;
+    try {
+      run = await applySafetyChecks({
+        rules: this.rules,
+        body: request,
+        model: request.model,
+        feature: context.feature,
+        shape: context.safetyShape ?? safetyShapeFor(request, context.provider),
+        moderation: this.safetyConfig,
+      });
+    } catch (error) {
+      this.reportEnforcementFailure(asError(error), { operation: "safety_check" });
+      return request;
+    }
+    if (run.uninspected) this.safetyStats.uninspected++;
+    else if (run.results.length > 0 || run.blockedBy) this.safetyStats.checked++;
+    for (const result of run.results) {
+      if (result.mode === "active") {
+        if (result.outcome === "redacted") this.safetyStats.redacted++;
+        else if (result.outcome === "blocked") this.safetyStats.blocked++;
+        else if (result.outcome === "flagged") this.safetyStats.flagged++;
+      }
+      this.trackDecision(this.postJson(this.siblingEndpoint("decisions"), safetyDecisionBody(result, request.model)));
+    }
+    if (run.blockedBy) {
+      throw new TraiceEnforcementError("SAFETY_CHECK", run.blockedBy.ruleId, run.blockedBy.ruleName, request.model, {
+        check: run.blockedBy.check,
+        findings: run.blockedBy.findings,
+      });
+    }
+    return run.body;
   }
 
   /** Process-local counts for rate-limit rules. */
@@ -1595,7 +1680,7 @@ export class CloudAdapter implements CostAdapter {
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
           "X-Source": "traice-sdk",
-          "X-Traice-Enforcement-Version": "5",
+          "X-Traice-Enforcement-Version": "6",
         },
         signal: controller.signal,
       });

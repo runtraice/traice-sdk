@@ -8,7 +8,8 @@ export type RuleAction =
   | "FALLBACK"
   | "ROUTE"
   | "RATE_LIMIT"
-  | "LOAD_BALANCE";
+  | "LOAD_BALANCE"
+  | "SAFETY_CHECK";
 
 export type RuleState = "DRAFT" | "SHADOW" | "ACTIVE" | "DISABLED";
 export type BudgetScope = "workspace" | "feature" | "user";
@@ -137,6 +138,9 @@ export function decide(
     // Load balancing picks a provider key for whatever model the other rules
     // choose (matchLoadBalanceRule), so it never stops evaluation either.
     if (rule.action === "LOAD_BALANCE") continue;
+    // Safety checks (protocol v6) all run before any other rule (matchSafetyRules), so the
+    // cache key and the provider call see the redacted text; they never stop evaluation here.
+    if (rule.action === "SAFETY_CHECK") continue;
     const match = matchCondition(rule.condition, request, context);
     if (!match) continue;
 
@@ -449,7 +453,7 @@ function nonNegativeInteger(value: unknown): number | null {
   return value;
 }
 
-function matchCondition(
+export function matchCondition(
   condition: RuleCondition,
   request: EnforcementRequest,
   context: EnforcementContext,

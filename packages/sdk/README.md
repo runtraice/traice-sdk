@@ -296,6 +296,50 @@ bypass, missing configuration, invalid input, embedding errors, and embedding
 timeouts call the provider normally. `getSemanticCacheStats()` exposes local
 hits, misses, bypasses, failures, size, hit rate, and estimated savings.
 
+### Safety checks
+
+Safety-check rules (enforcement protocol 6) look for personal data, secrets or
+prompt-injection phrasing in the text a request sends, or ask a moderation
+endpoint about it. `enforceRequest()` runs every matching rule before any
+other rule:
+
+- **Redact** replaces each match with a marker such as `[EMAIL]` or `[SECRET]`
+  in a copy of the request. The provider call and the exact-cache key see the
+  redacted copy; your request object is not changed.
+- **Block** throws `TraiceEnforcementError` with action `SAFETY_CHECK` before
+  any provider call. Its `reason` names the check and the finding types with
+  counts, never the text.
+- **Flag**, and any rule in preview, sends the request unchanged.
+
+The checks read OpenAI chat, Responses and embeddings requests and Anthropic
+messages requests. The SDK tells them apart from the request (`messages`,
+`input`, a top-level `system`, and `provider: "anthropic"` in the context).
+Set `safetyShape` in the context to name the shape yourself. Other request
+shapes pass through unchanged and are counted as `uninspected` in
+`getSafetyStats()`. Model answers and streamed answers are not checked.
+
+Personal data, secrets and prompt-injection checks run in your process and
+need no configuration. Moderation rules need a moderation call, either your own
+function or OpenAI's moderation endpoint with your key:
+
+```ts
+const cloud = new CloudAdapter({
+  apiKey: process.env.TRAICE_API_KEY!,
+  safety: {
+    // Return OpenAI's moderation response shape: { results: [{ categories }] }.
+    moderate: async (input, { signal }) => myModerationClient.check(input, { signal }),
+    // Or let the SDK call https://api.openai.com/v1/moderations itself:
+    // openaiApiKey: process.env.OPENAI_API_KEY,
+  },
+});
+```
+
+The moderation call has the rule's time limit. When it fails, times out or is
+not configured, the rule's choice applies: let the call through and record it,
+or block it. Neither the text nor your keys are sent to trAIce: each rule that
+found something posts one decision with its outcome and the finding types and
+counts.
+
 ## Enforcement decision core
 
 `decide(request, rules, context)` is the pure, synchronous rule planner used by
