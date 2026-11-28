@@ -160,9 +160,9 @@ describe("CloudAdapter load balancing across provider keys", () => {
     };
   }
 
-  it("asks for protocol v5 and ignores load-balancing rules without the load-balance block", async () => {
+  it("asks for protocol v6 and ignores load-balancing rules without the load-balance block", async () => {
     const instance = await adapter();
-    expect(ruleHeaders[0]["x-traice-enforcement-version"]).toBe("5");
+    expect(ruleHeaders[0]["x-traice-enforcement-version"]).toBe("6");
     randomSequence(0);
     const provider = keyedProvider();
     await instance.enforceRequest(request, provider);
