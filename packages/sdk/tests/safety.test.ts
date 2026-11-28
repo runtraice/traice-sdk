@@ -132,7 +132,8 @@ describe("safety detectors", () => {
   });
 
   it("does not take a hyphenated slug or prose for a key", () => {
-    expect(findSecrets("sk-learn-pipeline-configuration-for-the-quarter")).toEqual([]);
+    // Joined from parts so no key-shaped string is stored in the file.
+    expect(findSecrets(["sk-", "learn-", "pipeline-configuration-for-the-quarter"].join(""))).toEqual([]);
     expect(findSecrets("Bearer token-based-authentication-mechanism")).toEqual([]);
   });
 });

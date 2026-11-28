@@ -3,6 +3,7 @@
   "version": "safety-v1",
   "note": "Secrets are split into parts so that no complete key-shaped string is stored; runners join each list and substitute {{NAME}} in text, bodies and expected bodies.",
   "secrets": {
+    "SK_PROSE": ["sk-", "learn-", "pipeline-configuration"],
     "OPENAI": ["sk-", "aB3dE5fG7hJ9kL1mN3pQ5rS7", "tU9vW1xY3zA5bC7dE9fG1h"],
     "OPENAI_PROJECT": ["sk-", "proj-", "Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3"],
     "ANTHROPIC": ["sk-", "ant-", "api03-", "Zx9_Zx9_Zx9_Zx9_Zx9_Zx9_Zx9_Zx9_"],
@@ -672,9 +673,9 @@
     {
       "name": "prose that looks like a key prefix is not a secret",
       "check": "secrets",
-      "text": "Use sk-learn-pipeline-configuration with Bearer token-based-authentication-mechanism.",
+      "text": "Use {{SK_PROSE}} with Bearer token-based-authentication-mechanism.",
       "expectedFindings": [],
-      "expectedRedacted": "Use sk-learn-pipeline-configuration with Bearer token-based-authentication-mechanism."
+      "expectedRedacted": "Use {{SK_PROSE}} with Bearer token-based-authentication-mechanism."
     },
     {
       "name": "instruction overrides and prompt extraction",

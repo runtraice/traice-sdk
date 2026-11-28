@@ -173,7 +173,9 @@ describe("CloudAdapter safety checks", () => {
 
     expect(sentRequest(provider)).toEqual({ model: "gpt-4o-mini", messages: [{ role: "user", content }] });
     await instance.flush();
-    expect(decisions()).toEqual([
+    // The two decisions are posted at once and can arrive in either order.
+    const byRule = [...decisions()].sort((a, b) => String(a.ruleId).localeCompare(String(b.ruleId)));
+    expect(byRule).toEqual([
       expect.objectContaining({ ruleId: "flag-injection", mode: "active", safetyOutcome: "flagged" }),
       expect.objectContaining({ ruleId: "preview-pii", mode: "shadow", safetyOutcome: "redacted" }),
     ]);
