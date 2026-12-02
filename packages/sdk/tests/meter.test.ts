@@ -687,7 +687,8 @@ describe("configurePricing integration", () => {
     expect(event.inputTokens).toBe(1_000);
     expect(event.outputTokens).toBe(250);
     expect(event.cacheReadTokens).toBe(100);
-    expect(event.inputCostUSD).toBeCloseTo(0.0001, 8);
+    // 900 uncached tokens at $0.10 and 100 cache reads at Vertex AI's 10% rate.
+    expect(event.inputCostUSD).toBeCloseTo(0.000091, 8);
     expect(event.outputCostUSD).toBeCloseTo(0.0001, 8);
   });
 });

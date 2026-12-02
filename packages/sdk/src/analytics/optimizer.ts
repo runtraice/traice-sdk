@@ -57,8 +57,10 @@ export function optimizeModels(events: CostEvent[]): ModelRecommendation[] {
     let bestAlternative: { provider: string; model: string; monthlyCost: number } | null = null;
 
     for (const [provider, table] of Object.entries(pricing)) {
-      for (const [model, _modelPricing] of Object.entries(table)) {
+      for (const [model, modelPricing] of Object.entries(table)) {
         if (model === currentModel && provider === currentProvider) continue;
+        // Embedding models have no output price and cannot replace a model that writes text.
+        if (modelPricing.output === 0) continue;
 
         const { totalCostUSD } = calculateCost(provider, model, avgInputTokens, avgOutputTokens);
         const altMonthlyCost = ((totalCostUSD * calls) / daySpan) * 30;

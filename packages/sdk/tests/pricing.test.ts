@@ -9,6 +9,52 @@ import {
 } from "../src/pricing";
 
 describe("calculateCost", () => {
+  describe("Google Vertex AI and Gemini API models", () => {
+    it("prices Gemini models at the Vertex AI standard text rate", () => {
+      const result = calculateCost("google-vertex", "gemini-3-flash-preview", 1_000_000, 1_000_000);
+      expect(result.inputCostUSD).toBeCloseTo(0.5, 6);
+      expect(result.outputCostUSD).toBeCloseTo(3, 6);
+      expect(calculateCost("google-vertex", "gemini-2.5-pro", 1_000_000, 0).totalCostUSD).toBeCloseTo(1.25, 6);
+      expect(calculateCost("google-vertex", "gemini-3.1-flash-lite", 0, 1_000_000).totalCostUSD).toBeCloseTo(1.5, 6);
+    });
+
+    it("prices cache reads at the listed cached rate", () => {
+      const result = calculateCost("google-vertex", "gemini-2.5-flash", 1_000_000, 0, 1_000_000);
+      expect(result.inputCostUSD).toBeCloseTo(0.03, 6);
+    });
+
+    it.each(["google", "vertex", "vertex-ai", "vertex_ai", "gemini", "Google"])(
+      "accepts %s as the provider name",
+      (provider) => {
+        expect(calculateCost(provider, "gemini-2.5-flash", 1_000_000, 0).totalCostUSD).toBeCloseTo(0.3, 6);
+      },
+    );
+
+    it("lists the Vertex AI models", () => {
+      expect(getAvailableModels("google-vertex")).toEqual(
+        expect.arrayContaining([
+          "gemini-2.5-pro",
+          "gemini-2.5-flash",
+          "gemini-3-flash-preview",
+          "gemini-3.1-flash-lite",
+        ]),
+      );
+    });
+  });
+
+  describe("model names with a release stamp", () => {
+    it("prices a dated or numbered snapshot as the listed model", () => {
+      expect(calculateCost("google-vertex", "gemini-2.5-flash-001", 1_000_000, 0).totalCostUSD).toBeCloseTo(0.3, 6);
+      expect(calculateCost("anthropic", "claude-sonnet-4-5-20250929", 1_000_000, 0).totalCostUSD).toBeCloseTo(3, 6);
+      expect(calculateCost("openai", "gpt-4.1-2025-04-14", 1_000_000, 0).totalCostUSD).toBeCloseTo(2, 6);
+    });
+
+    it("prefers an exact row and never borrows another model's price", () => {
+      expect(calculateCost("anthropic", "claude-sonnet-4-20250514", 1_000_000, 0).totalCostUSD).toBeCloseTo(3, 6);
+      expect(calculateCost("openai", "gpt-4.1-turbo-preview", 1_000_000, 0).totalCostUSD).toBe(0);
+    });
+  });
+
   describe("Anthropic models", () => {
     it("calculates cost for claude-sonnet-4-20250514", () => {
       const result = calculateCost("anthropic", "claude-sonnet-4-20250514", 1000, 500);
@@ -24,11 +70,11 @@ describe("calculateCost", () => {
       expect(result.totalCostUSD).toBeCloseTo(0.0525, 6);
     });
 
-    it("calculates cost for claude-haiku-4-5-20251001", () => {
+    it("calculates cost for claude-haiku-4-5-20251001 at $1 / $5", () => {
       const result = calculateCost("anthropic", "claude-haiku-4-5-20251001", 10000, 5000);
-      expect(result.inputCostUSD).toBeCloseTo(0.008, 6);
-      expect(result.outputCostUSD).toBeCloseTo(0.02, 6);
-      expect(result.totalCostUSD).toBeCloseTo(0.028, 6);
+      expect(result.inputCostUSD).toBeCloseTo(0.01, 6);
+      expect(result.outputCostUSD).toBeCloseTo(0.025, 6);
+      expect(result.totalCostUSD).toBeCloseTo(0.035, 6);
     });
 
     it("calculates cost for claude-3-5-sonnet-20241022", () => {
