@@ -29,6 +29,14 @@ describe("optimizeModels", () => {
     expect(optimizeModels([])).toEqual([]);
   });
 
+  it("never recommends an embedding model for a feature that writes text", () => {
+    const events = ["2026-11-01", "2026-11-02", "2026-11-03"].map((day) =>
+      makeEvent("summaries", "gpt-4o-mini", "openai", 0.00045, day),
+    );
+    const recommended = optimizeModels(events).map((rec) => rec.recommendedModel);
+    expect(recommended.some((model) => model.includes("embedding"))).toBe(false);
+  });
+
   it("recommends cheaper model when available", () => {
     // gpt-4o costs $2.50/$10 per M tokens
     // gpt-4o-mini costs $0.15/$0.60 per M tokens: 94% cheaper
