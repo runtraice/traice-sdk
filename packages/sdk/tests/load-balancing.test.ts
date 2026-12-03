@@ -292,8 +292,9 @@ describe("CloudAdapter load balancing across provider keys", () => {
     expect(aliasesUsed(provider)).toEqual(["primary", "secondary"]);
     expect(instance.getLoadBalanceStats()).toMatchObject({ calls: 2, switches: 0, exhausted: 0 });
     await instance.flush();
-    expect(loadBalanceDecisions()[0]).toEqual(
-      decision({ keyAlias: "primary", loadBalanceOutcome: "failed", errorType: "429" }),
+    // The two calls post their decisions concurrently, so they can arrive in either order.
+    expect(loadBalanceDecisions()).toEqual(
+      expect.arrayContaining([decision({ keyAlias: "primary", loadBalanceOutcome: "failed", errorType: "429" })]),
     );
   });
 

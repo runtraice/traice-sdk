@@ -15,6 +15,7 @@ import type {
 import { calculateCost, setUnknownModelHandler } from "./pricing";
 import { normalizeCacheTokens } from "./pricing";
 import { resolveAdapters } from "./adapters";
+import type { ReportOutcomeInput } from "./outcomes";
 import { budgetMonitor } from "./budget";
 import { captureRequest } from "./request-capture";
 
@@ -54,6 +55,9 @@ export {
 // Re-export adapters
 export { ConsoleAdapter, LocalAdapter, WebhookAdapter, OTelAdapter, CloudAdapter, createAdapter } from "./adapters";
 export { TraiceEnforcementError } from "./adapters";
+export { OUTCOME_SIGNALS } from "./outcomes";
+export type { OutcomeSignal, ReportOutcomeInput } from "./outcomes";
+export type { CollectionPolicy, CollectionToggle } from "./collection";
 export {
   captureRequest,
   CAPTURED_REQUEST_LIMITS,
@@ -271,6 +275,34 @@ export async function getPrompt(name: string, options: GetPromptOptions = {}): P
     };
   }
   return promptClient.client.getPrompt(name, options);
+}
+
+/**
+ * Reports what happened after a call, a run or a session, so trAIce can show
+ * outcome rates per feature and model and compare them when you switch to a
+ * cheaper model. Name the call with the `callId` you passed to `meter()`, or
+ * a `runId` or `sessionId` (the signal counts toward its last call). Signals
+ * are queued on the cloud adapter and sent with its next flush.
+ *
+ * Returns false when no cloud adapter is configured, the workspace turned
+ * outcome signals off, or the queue is full. Throws a TypeError for an
+ * invalid signal.
+ *
+ * @example
+ * ```typescript
+ * const callId = crypto.randomUUID();
+ * const reply = await meter(() => client.chat.completions.create(request), { feature: "support-reply", callId });
+ * // Later, when the customer accepts the answer:
+ * reportOutcome({ callId, signal: "accepted" });
+ * ```
+ */
+export function reportOutcome(input: ReportOutcomeInput): boolean {
+  let queued = false;
+  for (const adapter of getAdapters()) {
+    const outcomes = adapter as CostAdapter & { reportOutcome?: (signal: ReportOutcomeInput) => boolean };
+    if (typeof outcomes.reportOutcome === "function" && outcomes.reportOutcome(input)) queued = true;
+  }
+  return queued;
 }
 
 /**
@@ -495,6 +527,7 @@ function buildEvent(
 
   return {
     id: uuidv4(),
+    callId: options.callId,
     timestamp: new Date().toISOString(),
     provider,
     model,
@@ -768,6 +801,8 @@ export class CostMeter {
   }
 
   record(data: {
+    /** Your own id for this call; see `MeterOptions.callId`. */
+    callId?: string;
     model: string;
     provider?: string;
     inputTokens: number;
@@ -808,6 +843,7 @@ export class CostMeter {
 
     const event: CostEvent = {
       id: uuidv4(),
+      callId: data.callId,
       timestamp: new Date().toISOString(),
       provider,
       model: data.model,

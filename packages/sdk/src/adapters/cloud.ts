@@ -31,6 +31,14 @@ import {
   type SafetyBodyShape,
   type SafetyConfig,
 } from "../safety-client";
+import {
+  applyCollectionPolicy,
+  contentAllowed,
+  outcomeSignalsOffEverywhere,
+  parseCollectionPolicy,
+} from "../collection";
+import type { CollectionPolicy } from "../collection";
+import { normalizeCallId, toOutcomePayload, type OutcomePayload, type ReportOutcomeInput } from "../outcomes";
 
 export interface CloudAdapterConfig {
   apiKey: string;
@@ -469,6 +477,12 @@ export type CloudDeliverySummary = {
 
 export type CloudDeliveryStats = {
   queued: number;
+  /** Outcome signals waiting to be sent (`reportOutcome`). */
+  outcomesQueued: number;
+  outcomesAccepted: number;
+  outcomesRejected: number;
+  /** Dropped because the queue was full or the workspace turned outcome signals off. */
+  outcomesDropped: number;
   oldestQueuedAt: string | null;
   accepted: number;
   deduplicated: number;
@@ -519,6 +533,11 @@ export class CloudAdapter implements CostAdapter {
   private onDelivery?: CloudAdapterConfig["onDelivery"];
   private onDeliveryError?: CloudAdapterConfig["onDeliveryError"];
   private buffer: QueuedCostEvent[] = [];
+  /** Outcome signals waiting to be sent. Kept in memory only, not in the durable queue. */
+  private outcomes: OutcomePayload[] = [];
+  private outcomeFlush: Promise<void> | null = null;
+  /** The workspace's data collection settings, from the policy poll; null until read. */
+  private collection: CollectionPolicy | null = null;
   private flushPromise: Promise<void> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private policyTimer: ReturnType<typeof setInterval> | null = null;
@@ -595,6 +614,9 @@ export class CloudAdapter implements CostAdapter {
   private semanticCacheEmbeddingFailures = 0;
   private semanticCacheSavingsUsdMicros = 0;
   private deliveryStats = {
+    outcomesAccepted: 0,
+    outcomesRejected: 0,
+    outcomesDropped: 0,
     accepted: 0,
     deduplicated: 0,
     quotaDropped: 0,
@@ -650,6 +672,7 @@ export class CloudAdapter implements CostAdapter {
 
     this.timer = setInterval(() => {
       this.flushBuffer().catch((error) => this.reportDeliveryError(asError(error)));
+      this.flushOutcomes().catch((error) => this.reportDeliveryError(asError(error)));
     }, flushMs);
     if (this.timer.unref) this.timer.unref();
     this.policyTimer = setInterval(() => this.refreshPolicyInBackground(), policyPollMs);
@@ -663,9 +686,11 @@ export class CloudAdapter implements CostAdapter {
       event.capReservationIds ??
       (event.status === "error" ? undefined : this.takeCapReservations(event.model, event.feature));
     const reservations = capReservationIds ? { capReservationIds } : {};
-    const queuedEvent = this.captureContent
-      ? { ...event, ...reservations, promptHash }
-      : { ...event, ...reservations, promptHash, prompt: undefined, output: undefined, request: undefined };
+    // Content the workspace's settings turn off is not queued, so it is never written to the durable queue.
+    const queuedEvent =
+      this.captureContent && contentAllowed(this.collection, event.feature)
+        ? { ...event, ...reservations, promptHash }
+        : { ...event, ...reservations, promptHash, prompt: undefined, output: undefined, request: undefined };
     const queued = { event: queuedEvent, enqueuedAt: Date.now() };
     let queueOverflowed = false;
     if (this.buffer.length >= this.maxQueueSize) {
@@ -696,6 +721,7 @@ export class CloudAdapter implements CostAdapter {
       this.policyTimer = null;
     }
     await this.flushBuffer();
+    await this.flushOutcomes();
     if (this.policyRefresh) {
       await Promise.allSettled([this.policyRefresh]);
     }
@@ -707,8 +733,43 @@ export class CloudAdapter implements CostAdapter {
     return {
       queued: this.buffer.length,
       oldestQueuedAt: this.buffer[0] ? new Date(this.buffer[0].enqueuedAt).toISOString() : null,
+      outcomesQueued: this.outcomes.length,
       ...this.deliveryStats,
     };
+  }
+
+  /**
+   * The workspace's data collection settings the adapter applies before
+   * sending, or null until the policy has been read.
+   */
+  getCollectionPolicy(): CollectionPolicy | null {
+    return this.collection ? (JSON.parse(JSON.stringify(this.collection)) as CollectionPolicy) : null;
+  }
+
+  /**
+   * Report what happened after a call, a run or a session: resolved,
+   * accepted, edited, escalated, retried, a thumbs up or down and others.
+   * Name the call with the `callId` you passed to `meter()`. Signals are
+   * queued and sent with the next flush. Returns false when the signal was
+   * not queued because the workspace turned outcome signals off or the
+   * queue is full. Throws a TypeError for an invalid signal.
+   */
+  reportOutcome(input: ReportOutcomeInput): boolean {
+    const payload = toOutcomePayload(input);
+    if (outcomeSignalsOffEverywhere(this.collection)) {
+      this.deliveryStats.outcomesDropped++;
+      return false;
+    }
+    if (this.outcomes.length >= this.maxQueueSize) {
+      this.deliveryStats.outcomesDropped++;
+      this.reportDeliveryError(new Error(`CloudAdapter outcome queue full at ${this.maxQueueSize} signals`));
+      return false;
+    }
+    this.outcomes.push(payload);
+    if (this.outcomes.length >= OUTCOME_BATCH_SIZE) {
+      this.flushOutcomes().catch((error) => this.reportDeliveryError(asError(error)));
+    }
+    return true;
   }
 
   /** Fetch and cache the current rules and experiment evidence before serving traffic. */
@@ -1657,8 +1718,11 @@ export class CloudAdapter implements CostAdapter {
         });
         return false;
       }
-      const json = (await response.json()) as { budgets?: unknown; ttlSeconds?: unknown };
+      const json = (await response.json()) as { budgets?: unknown; ttlSeconds?: unknown; collection?: unknown };
       this.budgets = Array.isArray(json.budgets) ? json.budgets.filter(isEnforcementBudgetSnapshot) : [];
+      // A missing or unreadable policy keeps the last one read.
+      const collection = parseCollectionPolicy(json.collection);
+      if (collection) this.collection = collection;
       const ttlSeconds = Number(json.ttlSeconds ?? 60);
       this.policyTtlMs = Number.isFinite(ttlSeconds) ? Math.max(1000, ttlSeconds * 1000) : 60_000;
       this.policyFetchedAt = Date.now();
@@ -2996,7 +3060,8 @@ export class CloudAdapter implements CostAdapter {
       | "cache/semantic/store"
       | "rate-limits/acquire"
       | "rate-limits/usage"
-      | "budget-caps/acquire",
+      | "budget-caps/acquire"
+      | "outcomes",
   ): string {
     const url = new URL(this.endpoint);
     url.pathname = url.pathname.replace(/\/events\/?$/, `/${resource}`);
@@ -3048,7 +3113,10 @@ export class CloudAdapter implements CostAdapter {
           },
           body: JSON.stringify({
             events: batch.map(({ event }) =>
-              toCloudEvent(event, { captureContent: this.captureContent, fingerprintSecret: this.apiKey }),
+              applyCollectionPolicy(
+                toCloudEvent(event, { captureContent: this.captureContent, fingerprintSecret: this.apiKey }),
+                this.collection,
+              ),
             ),
           }),
           signal: controller.signal,
@@ -3090,6 +3158,87 @@ export class CloudAdapter implements CostAdapter {
       }
     }
     throw new CloudDeliveryError(lastError?.message ?? "CloudAdapter delivery failed", true);
+  }
+
+  private flushOutcomes(): Promise<void> {
+    if (this.outcomeFlush) return this.outcomeFlush;
+    if (this.outcomes.length === 0) return Promise.resolve();
+    this.outcomeFlush = this.drainOutcomes().finally(() => {
+      this.outcomeFlush = null;
+    });
+    return this.outcomeFlush;
+  }
+
+  private async drainOutcomes(): Promise<void> {
+    while (this.outcomes.length > 0) {
+      const batch = this.outcomes.splice(0, OUTCOME_BATCH_SIZE);
+      try {
+        await this.sendOutcomes(batch);
+      } catch (error) {
+        if (error instanceof CloudDeliveryError && !error.retryable) {
+          // trAIce refused the request itself (for example a key without the scope); resending cannot help.
+          this.deliveryStats.outcomesRejected += batch.length;
+          this.reportDeliveryError(error);
+          continue;
+        }
+        const room = Math.max(0, this.maxQueueSize - this.outcomes.length);
+        const retained = batch.slice(Math.max(0, batch.length - room));
+        this.deliveryStats.outcomesDropped += batch.length - retained.length;
+        this.outcomes.unshift(...retained);
+        throw error;
+      }
+    }
+  }
+
+  private async sendOutcomes(batch: OutcomePayload[]): Promise<void> {
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt < this.maxDeliveryAttempts; attempt++) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), this.requestTimeoutMs);
+      try {
+        const response = await fetch(this.siblingEndpoint("outcomes"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.apiKey}`,
+            "X-Source": "traice-sdk",
+          },
+          body: JSON.stringify({ signals: batch }),
+          signal: controller.signal,
+        });
+        if (response.ok) {
+          const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+          const rejected = nonNegativeNumber(body.rejected);
+          this.deliveryStats.outcomesAccepted += Math.max(0, batch.length - rejected);
+          this.deliveryStats.outcomesRejected += rejected;
+          if (rejected > 0) {
+            this.reportDeliveryError(new Error(`CloudAdapter: trAIce rejected ${rejected} outcome signals`));
+          }
+          return;
+        }
+        const text = await response.text().catch(() => "");
+        const error = new CloudDeliveryError(
+          `CloudAdapter outcomes failed: ${response.status} ${response.statusText}${text ? `: ${text}` : ""}`,
+          isRetryableDeliveryStatus(response.status),
+        );
+        if (!error.retryable) throw error;
+        lastError = error;
+        if (attempt + 1 < this.maxDeliveryAttempts) {
+          this.deliveryStats.retries++;
+          await sleep(retryDelayMs(response, attempt, this.maxRetryDelayMs));
+        }
+      } catch (error) {
+        if (error instanceof CloudDeliveryError && !error.retryable) throw error;
+        lastError = asError(error);
+        if (attempt + 1 < this.maxDeliveryAttempts) {
+          this.deliveryStats.retries++;
+          await sleep(jitteredBackoffMs(attempt, this.maxRetryDelayMs));
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    throw new CloudDeliveryError(lastError?.message ?? "CloudAdapter outcome delivery failed", true);
   }
 
   private requeueFront(batch: QueuedCostEvent[]): void {
@@ -3695,7 +3844,8 @@ export function toCloudEvent(
 ): CloudCostEvent {
   return omitUndefined({
     source: "traice-sdk",
-    externalId: event.id,
+    // A callId you chose names the call, so reportOutcome can find it later.
+    externalId: normalizeCallId(event.callId) ?? event.id,
     ts: event.timestamp,
     provider: event.provider,
     model: event.model,
@@ -3741,6 +3891,9 @@ export function promptFingerprint(prompt: string, secret: string): string {
   const normalized = prompt.trim().replace(/\s+/g, " ");
   return `v1:${crypto.createHmac("sha256", secret).update(normalized, "utf8").digest("hex")}`;
 }
+
+/** Signals per request to /api/v1/outcomes (trAIce takes at most 500). */
+const OUTCOME_BATCH_SIZE = 100;
 
 function deliverySummary(value: unknown, batchSize: number): CloudDeliverySummary {
   const body = value != null && typeof value === "object" ? (value as Record<string, unknown>) : {};

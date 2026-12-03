@@ -142,6 +142,46 @@ await meter(
 - **Other clients:** `new PromptClient({ apiKey, serverUrl })` reads prompts
   without the global configuration.
 
+## Outcome signals
+
+Tell trAIce what happened after a call: the user accepted the answer,
+edited it, asked again, escalated to a person, gave a thumbs up or down.
+trAIce shows outcome rates per feature and model on the Usage page, and
+compares the current and the cheaper model when you switch. Signals carry no
+text.
+
+Give the call your own id with `callId` (unique per call, for example your
+message id), then report against it later:
+
+```ts
+import { meter, reportOutcome } from "@traice/sdk";
+
+const callId = message.id;
+const reply = await meter(() => openai.chat.completions.create(request), { feature: "support-reply", callId });
+
+// Later, when the customer accepts the answer:
+reportOutcome({ callId, signal: "accepted" });
+```
+
+- **Signals:** `resolved`, `accepted`, `thumbs_up` (positive); `edited`
+  (partial); `rejected`, `escalated`, `retried`, `abandoned`, `thumbs_down`
+  (negative). An optional `score` from 0 to 1 and `at` time.
+- **Targets:** `callId`, or a `runId` or `sessionId`, which counts toward the
+  run's or session's last call. A signal sent before its call arrives waits
+  24 hours to be matched.
+- **Delivery:** signals are queued on the cloud adapter and sent with the next
+  flush to `POST /api/v1/outcomes`, retried like events. Each gets a
+  `signalId`, so a resend is stored once. They are kept in memory only, not in
+  `durableQueuePath`. `getDeliveryStats()` reports `outcomesQueued`,
+  `outcomesAccepted`, `outcomesRejected` and `outcomesDropped`.
+- **Keys:** a key with `events:write`, which every SDK key has, or
+  `outcomes:write`.
+- `reportOutcome()` returns false when no cloud adapter is configured, the
+  workspace turned outcome signals off, or the queue is full, and throws a
+  `TypeError` for an invalid signal. `CloudAdapter.reportOutcome()` does the
+  same on one adapter.
+- A call's own `outcome` set to one of these words also records the signal.
+
 ## Advisory workspace budgets
 
 Before opting into active rules, applications can consume workspace budget
@@ -391,3 +431,25 @@ described above.
 ## Privacy
 
 Prompts and outputs are not required for cost attribution. Only pass `prompt` or `output` when your workspace has explicitly opted into sample capture.
+
+### Data collection settings
+
+Workspace owners and admins choose what trAIce stores in Settings > Data
+collection. The cloud adapter reads those settings with its policy poll
+(`GET /api/v1/policy`, every minute) and applies them before sending, so
+turned-off data never leaves your process:
+
+- end-user, customer and session ids the workspace does not store are left
+  out, with their copies in `metadata` and `tags`. Ids kept as a pseudonym are
+  still sent; trAIce makes the pseudonym;
+- `metadata` holds only the listed keys when the workspace keeps a list, or
+  only the keys trAIce reads for its own features when it keeps none;
+- error messages and prompt fingerprints are left out for the features where
+  they are off;
+- prompt and answer content is sent only for the features trAIce samples. The
+  sampling share is applied by trAIce.
+
+Until the policy has been read, the adapter sends what it always sent, and
+trAIce removes what the settings turn off on ingest. If a later policy cannot
+be read, the last one stays. `getCollectionPolicy()` returns the settings in
+use.
