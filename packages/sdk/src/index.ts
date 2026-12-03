@@ -1,3 +1,4 @@
+import { PromptClient, type GetPromptOptions, type PromptResult } from "./prompts";
 import { v4 as uuidv4 } from "uuid";
 import type {
   CostEvent,
@@ -122,6 +123,22 @@ import { globalCache, hashKey } from "./cache";
 export { globalCache, LRUCache } from "./cache";
 export type { CacheStats } from "./cache";
 export { askTraice, confirmAskAction, DEFAULT_TRAICE_SERVER_URL, normalizeServerUrl, prepareAskAction } from "./ask";
+export {
+  DEFAULT_PROMPT_LABEL,
+  MissingPromptVariablesError,
+  PromptClient,
+  PromptRequestError,
+  promptVariables,
+  renderPrompt,
+} from "./prompts";
+export type {
+  GetPromptOptions,
+  PromptClientOptions,
+  PromptParameters,
+  PromptResult,
+  PromptValues,
+  PromptVersion,
+} from "./prompts";
 export type {
   AskActionInput,
   AskClientOptions,
@@ -228,6 +245,32 @@ export function configure(config: Partial<GlobalConfig>): void {
 export function resetConfig(): void {
   globalConfig = { ...DEFAULT_CONFIG };
   adapterCache = null;
+  promptClient = null;
+}
+
+// ── Prompts (trAIce prompt registry) ────────────────────────────
+
+let promptClient: { apiKey: string; serverUrl: string | undefined; client: PromptClient } | null = null;
+
+/**
+ * Reads a prompt kept in trAIce, by label (default `production`) or version,
+ * and fills its variables. Uses the `cloudApiKey` and `cloudEndpoint` from
+ * `configure()`; the key needs the `prompts:read` scope. Copies are cached for
+ * a minute and the last good copy is used when trAIce cannot be reached.
+ * Pass `result.meter` to `meter()` so trAIce reports cost per version.
+ */
+export async function getPrompt(name: string, options: GetPromptOptions = {}): Promise<PromptResult> {
+  const apiKey = globalConfig.cloudApiKey;
+  if (!apiKey) throw new Error("Set cloudApiKey with configure() to read prompts from trAIce");
+  const serverUrl = globalConfig.cloudEndpoint ? new URL(globalConfig.cloudEndpoint).origin : undefined;
+  if (!promptClient || promptClient.apiKey !== apiKey || promptClient.serverUrl !== serverUrl) {
+    promptClient = {
+      apiKey,
+      serverUrl,
+      client: new PromptClient({ apiKey, serverUrl, onError: globalConfig.onError }),
+    };
+  }
+  return promptClient.client.getPrompt(name, options);
 }
 
 /**

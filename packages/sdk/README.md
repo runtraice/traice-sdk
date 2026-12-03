@@ -108,6 +108,40 @@ See the
 for client-side diagrams, delivery options, cache behavior, benchmark results,
 and reproduction commands.
 
+## Prompts from trAIce
+
+Teams on trAIce Pro and Team can keep prompt templates in trAIce, with
+numbered versions and labels such as `production`. `getPrompt()` reads the
+version a label points to (or an exact `version`), fills its `{{name}}`
+variables, and returns tags for `meter()` so trAIce reports cost per version.
+The key from `configure()` needs the `prompts:read` scope.
+
+```ts
+import { configure, getPrompt, meter } from "@traice/sdk";
+
+configure({ adapters: ["cloud"], cloudApiKey: process.env.TRAICE_API_KEY });
+
+const prompt = await getPrompt("support-reply", {
+  variables: { customer: "Ada", question },
+  fallback: "Answer {{customer}}'s question: {{question}}",
+});
+await meter(
+  () => openai.chat.completions.create({ model: "gpt-5.5", messages: [{ role: "user", content: prompt.text }] }),
+  { feature: "support", ...prompt.meter },
+);
+```
+
+- **Caching:** a copy is fresh for 60 seconds. Concurrent reads share one
+  request, a stale copy is returned while it refreshes with `If-None-Match`,
+  and the last good copy is kept when trAIce cannot be reached.
+- **Fallback:** when nothing is cached and trAIce cannot answer, `fallback`
+  is used and calls are tagged `promptVersion: "fallback"`. A prompt or label
+  that does not exist (404) throws even with a fallback.
+- **Variables:** a variable without a value throws
+  `MissingPromptVariablesError`; nothing is sent with a placeholder left in.
+- **Other clients:** `new PromptClient({ apiKey, serverUrl })` reads prompts
+  without the global configuration.
+
 ## Advisory workspace budgets
 
 Before opting into active rules, applications can consume workspace budget
