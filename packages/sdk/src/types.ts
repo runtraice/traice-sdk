@@ -4,6 +4,12 @@ export type EventMetadata = Record<string, unknown>;
 
 export interface CostEvent {
   id: string;
+  /**
+   * Your own id for this call, sent to trAIce as its externalId so
+   * `reportOutcome({ callId })` can name it later. Unique per call: a second
+   * call with the same id is treated as a resend and not stored.
+   */
+  callId?: string;
   timestamp: string;
   /** Provider identifier, for example openai, anthropic, or google-vertex. */
   provider: string;
@@ -71,6 +77,12 @@ export interface CostEvent {
 export type ErrorHandler = (error: Error, event?: CostEvent) => void;
 
 export interface MeterOptions {
+  /**
+   * Your own id for this call, unique per call (for example your message or
+   * request id). Pass the same id to `reportOutcome({ callId })` to report what
+   * happened after the call. Without it the SDK makes one up.
+   */
+  callId?: string;
   /** Explicit provider identifier for responses whose shape cannot identify the provider. */
   provider?: string;
   /** Requested model identifier, used when an error or response does not report a model. */
