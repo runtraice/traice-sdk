@@ -1,5 +1,22 @@
 # @traice/sdk Changelog
 
+## 0.14.0
+
+### Minor Changes
+
+- 5846574: Outcome signals and the workspace's data collection settings (trAIce PRDs 40 and 41).
+
+  - **`callId`:** `meter()`, `CostMeter.record()` and the event types take your own id for a call. It is sent as the call's `externalId`, so you can name the call later.
+  - **`reportOutcome()`:** reports what happened after a call (`callId`), a run (`runId`) or a session (`sessionId`): `resolved`, `accepted`, `thumbs_up`, `edited`, `rejected`, `escalated`, `retried`, `abandoned` or `thumbs_down`, with an optional score and time. Signals are queued on the cloud adapter and sent with its flush to `POST /api/v1/outcomes`, retried like events, each with a `signalId` so a resend is stored once. `CloudAdapter.reportOutcome()` does the same on one adapter, and delivery stats gain four outcome counters.
+  - **Data collection settings:** the cloud adapter reads `collection` from its policy poll and leaves out what the workspace turned off before sending: dropped ids and their metadata copies, unlisted metadata keys, error messages and prompt fingerprints where off, and content outside the sampled features. Until the policy is read it sends what it always sent. `getCollectionPolicy()` returns the settings in use.
+
+- bad1201: `getPrompt()` reads prompts kept in trAIce's prompt registry (trAIce ADR 0039), by label (default `production`) or exact version, with a key that has the `prompts:read` scope.
+
+  - **Result:** the template with every `{{name}}` variable filled (`text`), the version, label, model and parameters, and `meter` tags (`promptName`, `promptVersion`) to pass to `meter()` so trAIce reports cost per version.
+  - **Caching:** copies are fresh for 60 seconds, concurrent reads share one request, a stale copy is served while it refreshes with `If-None-Match`, and the last good copy is kept when trAIce cannot be reached. A failed refresh waits 10 seconds before the next try.
+  - **Fallback:** an optional `fallback` template is used only when nothing is cached and trAIce cannot answer; those calls are tagged `promptVersion: "fallback"`. A prompt or label that does not exist still throws.
+  - **Other exports:** `PromptClient` for use without `configure()`, `renderPrompt()`, `promptVariables()`, `MissingPromptVariablesError` and `PromptRequestError`.
+
 ## 0.13.0
 
 ### Minor Changes
