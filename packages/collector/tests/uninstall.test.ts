@@ -9,12 +9,8 @@ import {
   reconcileWindowsServiceState,
   type CollectorStatusResult,
 } from "../src/status";
-import {
-  formatUninstallResult,
-  uninstallCollector,
-  unpatchClaudeSettings,
-  windowsStopCollectorScript,
-} from "../src/uninstall";
+import { windowsStopCollectorScript } from "../src/service";
+import { formatUninstallResult, uninstallCollector, unpatchClaudeSettings } from "../src/uninstall";
 
 const temporaryDirectories: string[] = [];
 afterEach(() => {
@@ -198,9 +194,7 @@ describe("Windows service status", () => {
       platform: "win32",
       home,
       appData,
-      run: () => {
-        throw new Error("Task Scheduler should not be queried");
-      },
+      run: () => ({ status: 1, stdout: "", stderr: "ERROR: The system cannot find the file specified." }),
     });
   }
 

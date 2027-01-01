@@ -5,7 +5,12 @@ import packageMetadata from "../package.json";
 import { loadCollectorConfig, resolveConfigPath } from "./config";
 import { readCollectorCredential } from "./credentials";
 import { allRoutedDestinationNames, configForDestination, normalizeDestinationName } from "./destinations";
-import { collectorServiceDefinitionPath, installedCollectorServiceVersion } from "./service";
+import {
+  collectorServiceDefinitionPath,
+  installedCollectorServiceVersion,
+  WINDOWS_TASK_DEFINITION,
+  WINDOWS_TASK_NAME,
+} from "./service";
 import { verifyCollectorConnection } from "./setup";
 import type { AgentName, CollectorCredential } from "./types";
 
@@ -234,46 +239,43 @@ export function getCollectorServiceStatus(
   }
 
   if (platform === "win32") {
+    const versionFields = {
+      ...(version ? { version, expectedVersion } : {}),
+      ...(versionMismatch
+        ? {
+            message: `Background service ${version} does not match CLI ${expectedVersion}. Run "npx @traice/collector@latest update".`,
+          }
+        : {}),
+    };
+    // Current setup: a Task Scheduler task. Whether the collector runs is settled by the local
+    // listener in getCollectorStatus (reconcileWindowsServiceState).
+    const task = run("schtasks.exe", ["/Query", "/TN", WINDOWS_TASK_NAME]);
+    if (task.status === 0) {
+      return {
+        ok: !versionMismatch,
+        platform,
+        state: "installed",
+        definitionPath: WINDOWS_TASK_DEFINITION,
+        ...versionFields,
+      };
+    }
     const definitionPath = collectorServiceDefinitionPath({
       platform,
       home,
       appData: dependencies.appData,
     })!;
-    if (existsSync(definitionPath)) {
-      // A security tool can empty the Startup launcher and leave the file in place.
-      if (statSync(definitionPath).size === 0) {
-        return {
-          ok: false,
-          platform,
-          state: "stopped",
-          definitionPath,
-          message: WINDOWS_EMPTY_LAUNCHER_MESSAGE,
-        };
-      }
-      // The launcher exists, but that alone does not say the collector runs: getCollectorStatus
-      // settles it with the local listener (reconcileWindowsServiceState).
+    if (!existsSync(definitionPath)) return { ok: false, platform, state: "not-installed", definitionPath };
+    // A security tool can empty the Startup launcher and leave the file in place.
+    if (statSync(definitionPath).size === 0) {
       return {
-        ok: !versionMismatch,
+        ok: false,
         platform,
-        state: "installed",
+        state: "stopped",
         definitionPath,
-        ...(version ? { version, expectedVersion } : {}),
-        ...(versionMismatch
-          ? {
-              message: `Background service ${version} does not match CLI ${expectedVersion}. Run "npx @traice/collector@latest update".`,
-            }
-          : {}),
+        message: WINDOWS_EMPTY_LAUNCHER_MESSAGE,
       };
     }
-    const result = run("schtasks.exe", ["/Query", "/TN", "trAIce Collector", "/FO", "LIST"]);
-    const installed = result.status === 0;
-    const state = !installed ? "not-installed" : /\bRunning\b/i.test(result.stdout) ? "running" : "installed";
-    return {
-      ok: installed,
-      platform,
-      state,
-      definitionPath: installed ? "Task Scheduler: trAIce Collector" : definitionPath,
-    };
+    return { ok: !versionMismatch, platform, state: "installed", definitionPath, ...versionFields };
   }
 
   return {
@@ -286,7 +288,7 @@ export function getCollectorServiceStatus(
 
 export const WINDOWS_EMPTY_LAUNCHER_MESSAGE =
   "The collector's Startup file is empty, so it cannot start. A security tool may have blocked or cleaned it. " +
-  'Ask your IT administrator to allow the trAIce collector, then run setup again. To remove it, run "npx @traice/collector@latest uninstall".';
+  'Run setup again: it now starts the collector with Task Scheduler. To remove it, run "npx @traice/collector@latest uninstall".';
 
 /**
  * On Windows the Startup launcher's presence does not show whether the collector runs. The collector's
@@ -298,7 +300,12 @@ export function reconcileWindowsServiceState(
 ): CollectorStatusResult["service"] {
   if (service.platform !== "win32" || service.state !== "installed") return service;
   if (listener.ok) return { ...service, state: "running" };
-  const launcher = service.definitionPath ? ` or run: wscript.exe "${service.definitionPath}"` : "";
+  const launcher =
+    service.definitionPath === WINDOWS_TASK_DEFINITION
+      ? ` or run: schtasks /Run /TN "${WINDOWS_TASK_NAME}"`
+      : service.definitionPath
+        ? ` or run: wscript.exe "${service.definitionPath}"`
+        : "";
   return {
     ...service,
     ok: false,

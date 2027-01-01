@@ -52,8 +52,8 @@ Run as the Windows user whose Codex usage should be collected. Administrator acc
 npx @traice/collector@latest setup
 ```
 
-The browser session is stored in Windows Credential Manager and a hidden per-user Startup launcher keeps the
-collector running. If `npx` is unavailable, install Node.js LTS, reopen the terminal, and retry:
+The browser session is stored in Windows Credential Manager and a per-user Task Scheduler task keeps the collector
+running. If `npx` is unavailable, install Node.js LTS, reopen the terminal, and retry:
 
 ```bat
 winget install --id OpenJS.NodeJS.LTS --exact --accept-source-agreements --accept-package-agreements
@@ -92,7 +92,8 @@ Setup installs and starts one user service:
 
 - macOS: `launchd` with `RunAtLoad` and `KeepAlive`
 - Linux: `systemd --user`
-- Windows: a hidden per-user Startup launcher
+- Windows: a per-user Task Scheduler task that starts at sign-in, or the hidden Startup launcher where Task Scheduler
+  refuses it
 
 The service uses a persistent package runtime rather than an `npx` cache. Credentials remain outside the service
 definition and are resolved through references in `~/.traice/collector/config.json`. Run `status` to verify the pinned

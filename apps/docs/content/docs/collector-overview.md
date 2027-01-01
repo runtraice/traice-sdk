@@ -155,7 +155,8 @@ authorization or routes refresh an outdated installed service automatically. `up
 runtime and restarts the single service explicitly.
 
 On Windows, `status` asks the local listener whether the collector runs. When it does not, it reports "installed, but
-not running" and the next step, including when a security tool has emptied the Startup launcher.
+not running" and the next step. Setup starts the collector on Windows with a per-user Task Scheduler task, and uses the
+older hidden Startup launcher only when Task Scheduler refuses the task.
 
 ## Uninstall
 

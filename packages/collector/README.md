@@ -136,12 +136,13 @@ The service starts at user login and restarts on failure:
 
 - macOS: a `launchd` LaunchAgent
 - Linux: a `systemd --user` service
-- Windows: a hidden per-user Startup launcher
+- Windows: a per-user Task Scheduler task that starts at sign-in, or the hidden Startup launcher where Task Scheduler
+  refuses it
 
 Administrator access is not required. The service runs an exact installed package version. `status` reports when the
 CLI and service versions differ. On Windows, `status` asks the local listener whether the collector runs, and reports
 "installed, but not running" with the next step when it does not, including when a security tool has emptied the
-Startup launcher. Config inspection does not persist a schema migration underneath an older service,
+Startup launcher. Setup also waits up to 20 seconds for the collector to answer and says so when it does not. Config inspection does not persist a schema migration underneath an older service,
 and commands that change destinations or routes refresh an outdated installed service automatically. `update`
 installs the latest stable runtime and restarts the service explicitly.
 

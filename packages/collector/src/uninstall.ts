@@ -6,7 +6,7 @@ import { logoutCollector } from "./auth";
 import { loadCollectorConfig, resolveConfigPath } from "./config";
 import { deleteCollectorCredential } from "./credentials";
 import { resolveHome } from "./fs";
-import { collectorServiceDefinitionPath } from "./service";
+import { collectorServiceDefinitionPath, WINDOWS_TASK_NAME, windowsStopCollectorScript } from "./service";
 import { claudeCodeEnv, unpatchCodexToml } from "./settings";
 import type { CollectorConfig } from "./types";
 
@@ -35,8 +35,6 @@ interface UninstallDependencies {
   deleteCredential?: typeof deleteCollectorCredential;
   fetchImpl?: typeof fetch;
 }
-
-const WINDOWS_TASK_NAME = "trAIce Collector";
 
 /**
  * Stops the background collector and removes what setup installed: the service definition, the
@@ -97,10 +95,9 @@ export async function uninstallCollector(
     // Remove the restart script first: once it is gone, its loop ends when the collector stops.
     remove(resolve(collectorDir, "service/traice-collector.cmd"), "restart script");
     remove(definitionPath, "Startup launcher");
-    // Early versions used a scheduled task.
     if (run("schtasks.exe", ["/Query", "/TN", WINDOWS_TASK_NAME]).status === 0) {
-      execute("Stop the scheduled task", "schtasks.exe", ["/End", "/TN", WINDOWS_TASK_NAME]);
-      execute("Delete the scheduled task", "schtasks.exe", ["/Delete", "/TN", WINDOWS_TASK_NAME, "/F"]);
+      execute("Stop the Task Scheduler task", "schtasks.exe", ["/End", "/TN", WINDOWS_TASK_NAME]);
+      execute("Delete the Task Scheduler task", "schtasks.exe", ["/Delete", "/TN", WINDOWS_TASK_NAME, "/F"]);
     }
     execute("Stop running collector processes", "powershell.exe", [
       "-NoProfile",
@@ -226,19 +223,6 @@ function readJson(path: string): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
-}
-
-/**
- * Stops the hidden restart loop and the collector it started: every process whose command line
- * runs from the collector's runtime or service folder. This uninstall runs through npx from the
- * npm cache, so it does not match.
- */
-export function windowsStopCollectorScript(currentPid: number): string {
-  return [
-    "Get-CimInstance Win32_Process",
-    `| Where-Object { $_.ProcessId -ne ${currentPid} -and $_.CommandLine -match '\\.traice[\\\\/]collector[\\\\/](runtime|service)[\\\\/]' }`,
-    "| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
-  ].join(" ");
 }
 
 function runUninstallCommand(command: string, args: string[]) {
