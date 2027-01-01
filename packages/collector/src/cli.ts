@@ -35,6 +35,7 @@ import { setupAgent } from "./setup";
 import { verifyCollectorConnection } from "./setup";
 import { formatCollectorStatus, getCollectorStatus } from "./status";
 import type { AgentName, CollectorFolderRouteAgent, CollectorOAuthAuthorization, CredentialStoreMode } from "./types";
+import { formatUninstallResult, uninstallCollector } from "./uninstall";
 import { checkCollectorUpdate, updateCollector } from "./updates";
 import {
   clearCollectorDestinationContext,
@@ -383,6 +384,24 @@ program
     });
     console.log(options.json ? JSON.stringify(result, null, 2) : formatCollectorStatus(result));
     if (!result.ok) process.exitCode = 1;
+  });
+
+program
+  .command("uninstall")
+  .description(
+    "Stop the background collector and remove it: service, runtime, logs, Claude Code and Codex telemetry settings, credentials, and config",
+  )
+  .option("--config <path>", "collector config path")
+  .option("--keep-config", "keep the config and credentials so a later setup can reuse them")
+  .option("--dry-run", "list what would be removed without changing anything")
+  .option("--json", "print machine-readable JSON")
+  .action(async (options: Record<string, unknown>) => {
+    const result = await uninstallCollector({
+      configPath: stringOption(options.config),
+      keepConfig: Boolean(options.keepConfig),
+      dryRun: Boolean(options.dryRun),
+    });
+    console.log(options.json ? JSON.stringify(result, null, 2) : formatUninstallResult(result));
   });
 
 program

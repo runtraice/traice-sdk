@@ -139,9 +139,25 @@ The service starts at user login and restarts on failure:
 - Windows: a hidden per-user Startup launcher
 
 Administrator access is not required. The service runs an exact installed package version. `status` reports when the
-CLI and service versions differ. Config inspection does not persist a schema migration underneath an older service,
+CLI and service versions differ. On Windows, `status` asks the local listener whether the collector runs, and reports
+"installed, but not running" with the next step when it does not, including when a security tool has emptied the
+Startup launcher. Config inspection does not persist a schema migration underneath an older service,
 and commands that change destinations or routes refresh an outdated installed service automatically. `update`
 installs the latest stable runtime and restarts the service explicitly.
+
+## Uninstall
+
+```sh
+npx @traice/collector@latest uninstall --dry-run
+npx @traice/collector@latest uninstall
+```
+
+`uninstall` stops the background collector and removes its start-at-login entry, runtime, logs, config, local queues,
+and credentials, and revokes browser authorizations when the server answers. It removes the telemetry settings setup
+added to Claude Code and Codex and keeps the user's other settings. `--keep-config` keeps the config and credentials
+for a later setup. `--dry-run` lists what would change. IT administrators can read
+[Collector for IT Administrators](https://runtraice.github.io/traice-sdk/docs/collector-it-admins) for paths, processes, and network
+endpoints.
 
 ## Durable delivery
 

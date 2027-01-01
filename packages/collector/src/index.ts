@@ -75,6 +75,8 @@ export {
 export type { SetupIdentityInput } from "./identity";
 export { setupAgent, verifyCollectorConnection } from "./setup";
 export { formatCollectorStatus, getCollectorServiceStatus, getCollectorStatus } from "./status";
+export { formatUninstallResult, uninstallCollector, unpatchClaudeSettings } from "./uninstall";
+export type { CollectorUninstallOptions, CollectorUninstallResult } from "./uninstall";
 export type {
   CollectorCredentialStatus,
   CollectorDestinationStatus,

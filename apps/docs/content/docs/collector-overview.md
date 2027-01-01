@@ -154,6 +154,22 @@ update notice. Read-only commands never persist a config migration underneath an
 authorization or routes refresh an outdated installed service automatically. `update` installs the latest stable
 runtime and restarts the single service explicitly.
 
+On Windows, `status` asks the local listener whether the collector runs. When it does not, it reports "installed, but
+not running" and the next step, including when a security tool has emptied the Startup launcher.
+
+## Uninstall
+
+```bash
+npx @traice/collector@latest uninstall --dry-run
+npx @traice/collector@latest uninstall
+```
+
+`uninstall` stops the background collector and removes its start-at-login entry, runtime, logs, config, local queues,
+and credentials. It revokes browser authorizations when the server answers, and removes the telemetry settings setup
+added to Claude Code and Codex while keeping the user's other settings. Use `--keep-config` to keep the config and
+credentials for a later setup. For paths, processes, network endpoints, and endpoint security allow rules, read
+[Collector for IT Administrators](/docs/collector-it-admins).
+
 ## Durable delivery
 
 The local listener binds to `127.0.0.1:4318`. Accepted telemetry is durably appended under
@@ -209,6 +225,7 @@ backups, schema compatibility, inspection commands, and local data boundary.
 | `backfill codex --since <window>` | Inspect or upload bounded Codex history                             |
 | `install <agent>`                 | Advanced unattended agent configuration                             |
 | `update [--check]`                | Check for or install the latest stable collector                    |
+| `uninstall [--dry-run]`           | Stop the collector and remove what setup installed                  |
 
 Common options:
 
