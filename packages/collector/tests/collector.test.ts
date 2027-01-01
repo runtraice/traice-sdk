@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InternalUsageEvent } from "@traice/protocol";
@@ -1389,54 +1398,107 @@ describe("@traice/collector", () => {
     });
   });
 
-  it("installs a hidden per-user Windows startup launcher without requiring Task Scheduler", () => {
-    const directory = mkdtempSync(join(tmpdir(), "traice-collector-windows-service-"));
-    temporaryDirectories.push(directory);
+  function installWindowsService(directory: string, refuseTask: boolean) {
     const appData = join(directory, "AppData", "Roaming");
     const configPath = join(directory, ".traice", "collector", "config.json");
     const commands: Array<{ command: string; args: string[]; ignoreFailure?: boolean }> = [];
-
     const result = installCollectorService(
       { agent: "codex", configPath, packageVersion: "0.2.8" },
       {
         platform: "win32",
         home: directory,
         appData,
+        windowsUser: "CONTOSO\\alex",
         prepareRuntime: () => ({
           nodePath: "C:\\Program Files\\nodejs\\node.exe",
-          cliPath: join(directory, ".traice", "collector", "runtime", "cli.cjs"),
+          cliPath: join(directory, ".traice", "collector", "runtime", "versions", "0.2.8", "cli.cjs"),
         }),
-        run: (command, args, ignoreFailure) => commands.push({ command, args, ignoreFailure }),
+        run: (command, args, ignoreFailure) => {
+          commands.push({ command, args, ignoreFailure });
+          if (refuseTask && command === "schtasks.exe" && args[0] === "/Create") throw new Error("Access is denied.");
+        },
       },
     );
+    return { appData, configPath, commands, result };
+  }
 
-    const commandPath = join(directory, ".traice", "collector", "service", "traice-collector.cmd");
-    const command = readFileSync(commandPath, "utf8");
-    const launcher = readFileSync(result.definitionPath, "utf8");
-    expect(command).toContain('"C:\\Program Files\\nodejs\\node.exe"');
-    expect(command).toContain(":restart");
-    expect(command).toContain("timeout /t 5 /nobreak");
-    expect(command).not.toContain("apiKey");
-    expect(command).not.toContain("--agent");
-    expect(launcher).toContain("WScript.Shell");
-    expect(launcher).toContain(commandPath);
-    expect(commands).toEqual([
-      { command: "schtasks.exe", args: ["/End", "/TN", "trAIce Collector"], ignoreFailure: true },
-      {
-        command: "schtasks.exe",
-        args: ["/Delete", "/TN", "trAIce Collector", "/F"],
-        ignoreFailure: true,
-      },
-      { command: "wscript.exe", args: [result.definitionPath], ignoreFailure: undefined },
+  it("installs a per-user Task Scheduler task on Windows and removes the Startup launcher", () => {
+    const directory = mkdtempSync(join(tmpdir(), "traice-collector-windows-service-"));
+    temporaryDirectories.push(directory);
+    const startup = join(directory, "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+    mkdirSync(startup, { recursive: true });
+    writeFileSync(join(startup, "trAIce Collector.vbs"), "");
+
+    const { appData, commands, result } = installWindowsService(directory, false);
+
+    expect(result).toMatchObject({
+      windowsStart: "task-scheduler",
+      definitionPath: "Task Scheduler: trAIce Collector",
+    });
+    expect(existsSync(join(startup, "trAIce Collector.vbs"))).toBe(false);
+    const taskPath = join(directory, ".traice", "collector", "service", "traice-collector-task.xml");
+    const bytes = readFileSync(taskPath);
+    expect([bytes[0], bytes[1]]).toEqual([0xff, 0xfe]);
+    const xml = bytes.subarray(2).toString("utf16le");
+    expect(xml).toContain("<LogonTrigger><Enabled>true</Enabled><UserId>CONTOSO\\alex</UserId></LogonTrigger>");
+    expect(xml).toContain("<LogonType>InteractiveToken</LogonType>");
+    expect(xml).toContain("<RunLevel>LeastPrivilege</RunLevel>");
+    expect(xml).toContain("<Command>C:\\Program Files\\nodejs\\node.exe</Command>");
+    expect(xml).toContain("service-start");
+    expect(xml).not.toContain("apiKey");
+    expect(commands.map(({ command, args }) => [command, args[0]])).toEqual([
+      ["schtasks.exe", "/End"],
+      ["powershell.exe", "-NoProfile"],
+      ["schtasks.exe", "/Create"],
+      ["schtasks.exe", "/Run"],
     ]);
+    expect(commands[2]!.args).toEqual(["/Create", "/TN", "trAIce Collector", "/XML", taskPath, "/F"]);
+    expect(installedCollectorServiceVersion({ platform: "win32", home: directory, appData })).toBe("0.2.8");
     expect(
       getCollectorServiceStatus({
         platform: "win32",
         home: directory,
         appData,
-        run: () => {
-          throw new Error("Task Scheduler should not be queried");
-        },
+        expectedVersion: "0.2.8",
+        run: () => ({ status: 0, stdout: "TaskName: \\trAIce Collector", stderr: "" }),
+      }),
+    ).toMatchObject({
+      ok: true,
+      state: "installed",
+      definitionPath: "Task Scheduler: trAIce Collector",
+      version: "0.2.8",
+    });
+  });
+
+  it("falls back to the hidden Startup launcher when Task Scheduler refuses the task", () => {
+    const directory = mkdtempSync(join(tmpdir(), "traice-collector-windows-fallback-"));
+    temporaryDirectories.push(directory);
+
+    const { appData, commands, result } = installWindowsService(directory, true);
+
+    expect(result).toMatchObject({ windowsStart: "startup-launcher" });
+    expect(result.note).toContain("Task Scheduler refused");
+    const commandPath = join(directory, ".traice", "collector", "service", "traice-collector.cmd");
+    const command = readFileSync(commandPath, "utf8");
+    const launcher = readFileSync(result.definitionPath, "utf8");
+    expect(command).toContain('"C:\\Program Files\\nodejs\\node.exe"');
+    expect(command).toContain(":restart");
+    expect(command).not.toContain("apiKey");
+    expect(launcher).toContain("WScript.Shell");
+    expect(launcher).toContain(commandPath);
+    expect(existsSync(join(directory, ".traice", "collector", "service", "traice-collector-task.xml"))).toBe(false);
+    expect(commands.at(-1)).toEqual({
+      command: "wscript.exe",
+      args: [result.definitionPath],
+      ignoreFailure: undefined,
+    });
+    expect(
+      getCollectorServiceStatus({
+        platform: "win32",
+        home: directory,
+        appData,
+        expectedVersion: "0.2.8",
+        run: () => ({ status: 1, stdout: "", stderr: "not found" }),
       }),
     ).toMatchObject({ ok: true, state: "installed", definitionPath: result.definitionPath });
   });

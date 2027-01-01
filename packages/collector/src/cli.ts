@@ -31,6 +31,7 @@ import {
 } from "./identity";
 import { runCollector } from "./run";
 import { refreshCollectorServiceIfOutdated } from "./service";
+import { startDetachedSupervisor, superviseCollector, waitForCollectorListener } from "./supervisor";
 import { setupAgent } from "./setup";
 import { verifyCollectorConnection } from "./setup";
 import { formatCollectorStatus, getCollectorStatus } from "./status";
@@ -273,7 +274,12 @@ program
         }),
       );
     }
-    console.log(options.json ? JSON.stringify(results, null, 2) : formatSetupResults(results));
+    const installedService = results.find((result) => result.service)?.service;
+    const running = installedService
+      ? await waitForCollectorListener(resolveConfigPath(configPath), { timeoutMs: 20_000 })
+      : undefined;
+    console.log(options.json ? JSON.stringify(results, null, 2) : formatSetupResults(results, running));
+    if (running === false) process.exitCode = 1;
   });
 
 program
@@ -337,6 +343,22 @@ program
       listenPort: numberOption(options.listenPort),
       destinations: stringArrayOption(options.destination),
     });
+  });
+
+program
+  .command("supervise", { hidden: true })
+  .description("Keep one collector running and restart it when it exits (used by the Windows task)")
+  .option("--config <path>", "collector config path")
+  .action(async (options: Record<string, unknown>) => {
+    await superviseCollector(resolveConfigPath(stringOption(options.config)));
+  });
+
+program
+  .command("service-start", { hidden: true })
+  .description("Start the hidden supervisor unless a collector already runs (used by the Windows task)")
+  .option("--config <path>", "collector config path")
+  .action(async (options: Record<string, unknown>) => {
+    await startDetachedSupervisor(resolveConfigPath(stringOption(options.config)));
   });
 
 program
@@ -1029,7 +1051,7 @@ function refreshOutdatedService(configPath?: string, report = true) {
   return service;
 }
 
-function formatSetupResults(results: Array<Awaited<ReturnType<typeof setupAgent>>>): string {
+function formatSetupResults(results: Array<Awaited<ReturnType<typeof setupAgent>>>, running?: boolean): string {
   const config = loadCollectorConfig(results[0]!.install.configPath);
   const agents = results.map((result) => (result.install.agent === "codex" ? "Codex" : "Claude Code"));
   const routes = results.map(
@@ -1037,13 +1059,18 @@ function formatSetupResults(results: Array<Awaited<ReturnType<typeof setupAgent>
   );
   const service = results.find((result) => result.service)?.service;
   const backfill = results.find((result) => result.backfill)?.backfill;
+  const serviceName = service ? servicePlatformName(service.platform, service.windowsStart) : "";
   return [
-    "trAIce collector is ready.",
+    running === false ? "trAIce collector is set up, but it is not running." : "trAIce collector is ready.",
     `Agents: ${agents.join(", ")}`,
     ...routes.map((route) => `Route: ${route}`),
-    service
-      ? `Background service: installed and started (${servicePlatformName(service.platform)})`
-      : "Background service: skipped",
+    !service
+      ? "Background service: skipped"
+      : running === false
+        ? `Background service: installed (${serviceName}), but the collector did not answer within 20 seconds. ` +
+          'Run "npx @traice/collector@latest status" for the next step. A security tool may be blocking it.'
+        : `Background service: installed and running (${serviceName})`,
+    ...(service?.note ? [`Note: ${service.note}`] : []),
     backfill ? `Backfill: completed; ${backfill.accepted ?? 0} events accepted` : "Backfill: skipped",
     "",
     `Restart running ${agents.join(" and ")} sessions. Existing sessions will not pick up the new telemetry settings.`,
@@ -1113,10 +1140,10 @@ function formatBenchmarkNumber(value: number, signed = false) {
   return `${signed && value > 0 ? "+" : ""}${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value)}`;
 }
 
-function servicePlatformName(platform: NodeJS.Platform): string {
+function servicePlatformName(platform: NodeJS.Platform, windowsStart?: string): string {
   if (platform === "darwin") return "launchd";
   if (platform === "linux") return "systemd user service";
-  if (platform === "win32") return "Windows Startup";
+  if (platform === "win32") return windowsStart === "task-scheduler" ? "Task Scheduler" : "Windows Startup";
   return platform;
 }
 

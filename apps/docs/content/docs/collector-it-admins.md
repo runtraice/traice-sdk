@@ -25,18 +25,18 @@ unless the employee opts in with `--include-prompts` at setup.
 
 Setup installs one exact collector version into the user's home folder and starts it at sign-in.
 
-| Item                   | macOS                                                           | Linux                                                                   | Windows                                                                                                                     |
-| ---------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Pinned runtime         | `~/.traice/collector/runtime/versions/<version>/`               | same                                                                    | `%USERPROFILE%\.traice\collector\runtime\versions\<version>\`                                                               |
-| Config and local queue | `~/.traice/collector/config.json`, `state/`                     | same                                                                    | `%USERPROFILE%\.traice\collector\config.json`, `state\`                                                                     |
-| Logs                   | `~/.traice/collector/logs/`                                     | same                                                                    | `%USERPROFILE%\.traice\collector\logs\collector.log`, `collector.err`                                                       |
-| Start at sign-in       | LaunchAgent `~/Library/LaunchAgents/com.traice.collector.plist` | `systemd --user` unit `~/.config/systemd/user/traice-collector.service` | Startup launcher `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\trAIce Collector.vbs`                             |
-| Restart on failure     | `launchd` KeepAlive                                             | `Restart=on-failure`                                                    | `%USERPROFILE%\.traice\collector\service\traice-collector.cmd`, a loop that restarts the collector 5 seconds after it exits |
-| Credential             | Keychain item, service `trAIce Collector`                       | Secret Service item, service `trAIce Collector`                         | Windows Credential Manager entry, service `trAIce Collector`                                                                |
+| Item                   | macOS                                                           | Linux                                                                   | Windows                                                                                                                                       |
+| ---------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pinned runtime         | `~/.traice/collector/runtime/versions/<version>/`               | same                                                                    | `%USERPROFILE%\.traice\collector\runtime\versions\<version>\`                                                                                 |
+| Config and local queue | `~/.traice/collector/config.json`, `state/`                     | same                                                                    | `%USERPROFILE%\.traice\collector\config.json`, `state\`                                                                                       |
+| Logs                   | `~/.traice/collector/logs/`                                     | same                                                                    | `%USERPROFILE%\.traice\collector\logs\collector.log`, `collector.err`                                                                         |
+| Start at sign-in       | LaunchAgent `~/Library/LaunchAgents/com.traice.collector.plist` | `systemd --user` unit `~/.config/systemd/user/traice-collector.service` | Task Scheduler task `trAIce Collector` for this user (definition kept in `%USERPROFILE%\.traice\collector\service\traice-collector-task.xml`) |
+| Restart on failure     | `launchd` KeepAlive                                             | `Restart=on-failure`                                                    | A hidden supervisor process that restarts the collector 5 seconds after it exits                                                              |
+| Credential             | Keychain item, service `trAIce Collector`                       | Secret Service item, service `trAIce Collector`                         | Windows Credential Manager entry, service `trAIce Collector`                                                                                  |
 
 If the operating system credential store is unavailable, the credential goes in a user-only file next to the config
-(`credentials-*.json`) instead. Setup never puts a credential in the LaunchAgent, the systemd unit, the Startup
-launcher, or the restart script.
+(`credentials-*.json`) instead. Setup never puts a credential in the LaunchAgent, the systemd unit, the Task Scheduler
+task, or the Startup launcher.
 
 Setup also adds telemetry settings to the coding agents, so they send usage to the local listener:
 
@@ -47,15 +47,22 @@ Setup also adds telemetry settings to the coding agents, so they send usage to t
 
 ### Windows processes
 
-At sign-in, Windows runs the Startup launcher with `wscript.exe`. The launcher starts the restart script hidden, and
-the restart script runs:
+Setup creates a Task Scheduler task named `trAIce Collector` for the signed-in user. It has a sign-in trigger for that
+user only, runs with the user's normal rights (not elevated), and needs no Administrator access. At sign-in the task
+runs:
 
 ```text
-"<node.exe>" "%USERPROFILE%\.traice\collector\runtime\versions\<version>\node_modules\@traice\collector\dist\cli.cjs" collect --config "%USERPROFILE%\.traice\collector\config.json"
+"<node.exe>" "%USERPROFILE%\.traice\collector\runtime\versions\<version>\node_modules\@traice\collector\dist\cli.cjs" service-start --config "%USERPROFILE%\.traice\collector\config.json"
 ```
 
-The process tree is `wscript.exe`, then `cmd.exe` (running `traice-collector.cmd`), then `node.exe`. The `node.exe` is
-the one already installed on the device (the Node.js that ran setup).
+`service-start` checks whether a collector already answers on `127.0.0.1:4318`. If not, it starts a hidden supervisor
+(the same `cli.cjs` with `supervise`) and exits, so a console window can appear for a moment at sign-in. The supervisor
+runs the collector (`cli.cjs collect`) hidden and restarts it 5 seconds after it exits. All three are `node.exe`
+processes. The `node.exe` is the one already installed on the device (the Node.js that ran setup).
+
+If Task Scheduler refuses the task, setup uses the older hidden Startup launcher instead and says so:
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\trAIce Collector.vbs`, run by `wscript.exe`, which starts
+`%USERPROFILE%\.traice\collector\service\traice-collector.cmd`, a `cmd.exe` loop that runs `cli.cjs collect`.
 
 ## Network connections
 
@@ -71,18 +78,22 @@ A workspace can point the collector at another trAIce server. Then that server's
 
 ## Allowing it in an endpoint security tool
 
-Some endpoint detection and response (EDR) tools block hidden script launchers. On Windows this can show up as an empty
-(0 byte) `trAIce Collector.vbs`, or a `wscript.exe` that is stopped at sign-in. `status` reports both as
-"installed, but not running".
+Some endpoint detection and response (EDR) tools block hidden script launchers, which the older Startup launcher is.
+This showed up as an empty (0 byte) `trAIce Collector.vbs`. Setup now uses Task Scheduler instead, which does not use
+a script host. Setup waits up to 20 seconds for the collector to answer and says so when it does not, and `status`
+reports "installed, but not running".
 
-To allow the collector, create an exclusion or allow rule that matches all of these:
+If your tool still blocks it, create an allow rule for:
 
-- `wscript.exe` running `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\trAIce Collector.vbs`
-- `cmd.exe` running `%USERPROFILE%\.traice\collector\service\traice-collector.cmd`
+- the Task Scheduler task `trAIce Collector`
 - `node.exe` running a script under `%USERPROFILE%\.traice\collector\runtime\`
 
-Prefer rules on these exact paths over a rule for all of `wscript.exe` or `node.exe`. The file contents are plain text,
-so you can read them before you allow them. After you allow it, the employee runs setup again to rewrite the launcher.
+On a device that uses the Startup launcher, also allow `wscript.exe` running
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\trAIce Collector.vbs` and `cmd.exe` running
+`%USERPROFILE%\.traice\collector\service\traice-collector.cmd`.
+
+Prefer rules on these exact paths over a rule for all of `node.exe` or `wscript.exe`. The task definition and the files
+are plain text, so you can read them before you allow them. After you allow it, the employee runs setup again.
 
 ## Checking a device
 
@@ -100,7 +111,7 @@ running" with the next step when it is not.
 npx @traice/collector@latest uninstall
 ```
 
-`uninstall` stops the background collector and removes the start-at-sign-in entry, the restart script, the pinned
+`uninstall` stops the background collector and removes the Task Scheduler task or Startup launcher, the restart script, the pinned
 runtime, the logs, the config, the local queue, and the credential. It revokes browser authorizations on the server
 when the server answers. It removes the telemetry settings setup added to Claude Code and Codex, and keeps the user's
 other settings. It leaves Claude Code telemetry settings that point at a different endpoint, and says so.
