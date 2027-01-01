@@ -143,6 +143,26 @@ export function patchCodexToml(
   return `${next.trimEnd()}\n`;
 }
 
+/**
+ * Removes the block setup wrote into Codex's config.toml, and an [otel] table the removal leaves
+ * empty. Settings of the user's own in [otel] stay.
+ */
+export function unpatchCodexToml(current: string): string {
+  const withoutBlocks = current.replace(
+    new RegExp(`${escapeRegExp(CODEX_BEGIN)}[\\s\\S]*?${escapeRegExp(CODEX_END)}\\n?`, "g"),
+    "",
+  );
+  if (withoutBlocks === current) return current;
+  const next = tomlChunks(withoutBlocks)
+    .filter(
+      (chunk) =>
+        !(chunk.kind === "table" && isOtelTable(chunk.header) && chunk.body.every((line) => line.trim() === "")),
+    )
+    .map(renderTomlChunk)
+    .join("");
+  return next.trim() ? `${next.trimEnd()}\n` : "";
+}
+
 type TomlChunk = { kind: "preamble"; body: string[] } | { kind: "table"; header: string; body: string[] };
 
 function tomlChunks(value: string): TomlChunk[] {

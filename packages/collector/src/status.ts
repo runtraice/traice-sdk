@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import packageMetadata from "../package.json";
@@ -146,11 +146,12 @@ export async function getCollectorStatus(
     ),
   ]);
   const credential = aggregateCredentialStatus(destinations);
+  const settledService = reconcileWindowsServiceState(service, listener);
   const server = aggregateServerStatus(destinations);
   const singleDestination = destinations.length === 1 ? destinations[0] : undefined;
 
   return {
-    ok: destinations.every((destination) => destination.ok) && service.ok && listener.ok,
+    ok: destinations.every((destination) => destination.ok) && settledService.ok && listener.ok,
     config: {
       ok: true,
       path: configPath,
@@ -165,7 +166,7 @@ export async function getCollectorStatus(
     },
     destinations,
     credential,
-    service,
+    service: settledService,
     listener,
     server,
   };
@@ -239,6 +240,18 @@ export function getCollectorServiceStatus(
       appData: dependencies.appData,
     })!;
     if (existsSync(definitionPath)) {
+      // A security tool can empty the Startup launcher and leave the file in place.
+      if (statSync(definitionPath).size === 0) {
+        return {
+          ok: false,
+          platform,
+          state: "stopped",
+          definitionPath,
+          message: WINDOWS_EMPTY_LAUNCHER_MESSAGE,
+        };
+      }
+      // The launcher exists, but that alone does not say the collector runs: getCollectorStatus
+      // settles it with the local listener (reconcileWindowsServiceState).
       return {
         ok: !versionMismatch,
         platform,
@@ -270,6 +283,43 @@ export function getCollectorServiceStatus(
     message: `Background service status is not supported on ${platform}.`,
   };
 }
+
+export const WINDOWS_EMPTY_LAUNCHER_MESSAGE =
+  "The collector's Startup file is empty, so it cannot start. A security tool may have blocked or cleaned it. " +
+  'Ask your IT administrator to allow the trAIce collector, then run setup again. To remove it, run "npx @traice/collector@latest uninstall".';
+
+/**
+ * On Windows the Startup launcher's presence does not show whether the collector runs. The collector's
+ * local listener answers only while it runs, so it settles the state.
+ */
+export function reconcileWindowsServiceState(
+  service: CollectorStatusResult["service"],
+  listener: CollectorStatusResult["listener"],
+): CollectorStatusResult["service"] {
+  if (service.platform !== "win32" || service.state !== "installed") return service;
+  if (listener.ok) return { ...service, state: "running" };
+  const launcher = service.definitionPath ? ` or run: wscript.exe "${service.definitionPath}"` : "";
+  return {
+    ...service,
+    ok: false,
+    state: "stopped",
+    message: [
+      service.message,
+      `Installed, but not running. Start it by signing out of Windows and back in${launcher}. ` +
+        "If it stops again, read %USERPROFILE%\\.traice\\collector\\logs\\collector.err, and ask your IT administrator whether a security tool blocks it.",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
+const SERVICE_STATE_LABELS: Record<CollectorServiceState, string> = {
+  running: "running",
+  installed: "installed",
+  stopped: "installed, but not running",
+  "not-installed": "not installed",
+  unknown: "unknown",
+};
 
 export function formatCollectorStatus(result: CollectorStatusResult): string {
   const lines = [
@@ -305,7 +355,7 @@ export function formatCollectorStatus(result: CollectorStatusResult): string {
     );
   }
   lines.push(
-    `Background service: ${checkLabel(result.service.ok)} ${result.service.state} (${result.service.platform})${
+    `Background service: ${checkLabel(result.service.ok)} ${SERVICE_STATE_LABELS[result.service.state]} (${result.service.platform})${
       result.service.version
         ? `, version ${result.service.version}${
             result.service.expectedVersion && result.service.expectedVersion !== result.service.version
