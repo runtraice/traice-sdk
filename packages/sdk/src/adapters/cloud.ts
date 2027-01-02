@@ -491,6 +491,11 @@ export type CloudDeliveryStats = {
   queueDropped: number;
   failedBatches: number;
   retries: number;
+  /**
+   * Answers from the hosting platform's bot protection (a Vercel challenge)
+   * instead of trAIce. The batch stays queued and is sent again.
+   */
+  challenged: number;
   lastSuccessAt: string | null;
   lastErrorAt: string | null;
 };
@@ -624,6 +629,7 @@ export class CloudAdapter implements CostAdapter {
     queueDropped: 0,
     failedBatches: 0,
     retries: 0,
+    challenged: 0,
     lastSuccessAt: null as string | null,
     lastErrorAt: null as string | null,
   };
@@ -3135,10 +3141,14 @@ export class CloudAdapter implements CostAdapter {
           return;
         }
 
+        const challenged = isPlatformChallenge(response);
+        if (challenged) this.deliveryStats.challenged++;
         const body = await response.text().catch(() => "");
         const error = new CloudDeliveryError(
-          `CloudAdapter failed: ${response.status} ${response.statusText}${body ? `: ${body}` : ""}`,
-          isRetryableDeliveryStatus(response.status),
+          challenged
+            ? `CloudAdapter failed: ${response.status}: ${PLATFORM_CHALLENGE_MESSAGE}`
+            : `CloudAdapter failed: ${response.status} ${response.statusText}${body ? `: ${body}` : ""}`,
+          challenged || isRetryableDeliveryStatus(response.status),
         );
         if (!error.retryable) throw error;
         lastError = error;
@@ -3216,10 +3226,14 @@ export class CloudAdapter implements CostAdapter {
           }
           return;
         }
+        const challenged = isPlatformChallenge(response);
+        if (challenged) this.deliveryStats.challenged++;
         const text = await response.text().catch(() => "");
         const error = new CloudDeliveryError(
-          `CloudAdapter outcomes failed: ${response.status} ${response.statusText}${text ? `: ${text}` : ""}`,
-          isRetryableDeliveryStatus(response.status),
+          challenged
+            ? `CloudAdapter outcomes failed: ${response.status}: ${PLATFORM_CHALLENGE_MESSAGE}`
+            : `CloudAdapter outcomes failed: ${response.status} ${response.statusText}${text ? `: ${text}` : ""}`,
+          challenged || isRetryableDeliveryStatus(response.status),
         );
         if (!error.retryable) throw error;
         lastError = error;
@@ -3907,6 +3921,19 @@ function deliverySummary(value: unknown, batchSize: number): CloudDeliverySummar
 
 function isRetryableDeliveryStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+const PLATFORM_CHALLENGE_MESSAGE =
+  "the hosting platform's bot protection challenged the request (x-vercel-mitigated: challenge), so trAIce never saw it; the batch stays queued and is sent again";
+
+/**
+ * Vercel's platform protection can answer a server's request with a challenge
+ * page (usually a 403) before it reaches trAIce. That is not trAIce refusing
+ * the events, so the batch is kept and retried. trAIce's own refusals never
+ * carry this header.
+ */
+function isPlatformChallenge(response: Response): boolean {
+  return response.headers.get("x-vercel-mitigated")?.trim().toLowerCase() === "challenge";
 }
 
 function retryDelayMs(response: Response, attempt: number, capMs: number): number {

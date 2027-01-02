@@ -1165,6 +1165,30 @@ describe("@traice/collector", () => {
     expect(sleep).toHaveBeenCalledWith(250);
   });
 
+  it("retries a request that Vercel's bot protection challenged, but not trAIce's own 403", async () => {
+    const challenge = () =>
+      new Response("<html>Vercel Security Checkpoint</html>", {
+        status: 403,
+        headers: { "content-type": "text/html", "x-vercel-mitigated": "challenge" },
+      });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(challenge())
+      .mockResolvedValueOnce(Response.json({ accepted: 1 }));
+    const sleep = vi.fn(async () => undefined);
+
+    await expect(
+      forwardEvents(collectorConfig(), [usageEvent(1)], { fetchImpl, sleep, maxAttempts: 3, random: () => 0.5 }),
+    ).resolves.toBe(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+    const refused = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ error: "forbidden" }, { status: 403 }));
+    await expect(
+      forwardEvents(collectorConfig(), [usageEvent(1)], { fetchImpl: refused, sleep, maxAttempts: 3 }),
+    ).rejects.toThrow("returned 403");
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
+
   it("honors rate-limit retry guidance and caps the delay", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

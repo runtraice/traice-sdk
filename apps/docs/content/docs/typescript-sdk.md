@@ -253,9 +253,17 @@ Use `getMeterStats()` to inspect tracked events, dropped events, adapter errors,
 
 For an explicitly constructed `CloudAdapter`, use `getDeliveryStats()` to
 inspect queue depth and age, accepted and deduplicated rows, quota drops,
-retries, failed batches, and the most recent success or error. Delivery uses
-one in-flight flush, strict batches, a request timeout, bounded exponential
-backoff, and `Retry-After` or rate-limit reset guidance from the server.
+retries, failed batches, challenged requests, and the most recent success or
+error. Delivery uses one in-flight flush, strict batches, a request timeout,
+bounded exponential backoff, and `Retry-After` or rate-limit reset guidance
+from the server.
+
+Timeouts, rate limits and server errors are retried, and the batch stays
+queued if every attempt fails. trAIce is hosted on Vercel, whose bot protection
+can answer a server's request with a challenge (a 403 with the header
+`x-vercel-mitigated: challenge`) before trAIce sees it. The SDK treats that the
+same way: the batch stays queued, is sent again, and `challenged` counts it.
+Other refusals from trAIce itself, such as an invalid API key, are not retried.
 
 Prompt and output samples are not sent by default, even when they are present
 on a local `CostEvent`. Set `captureContent: true` on `CloudAdapter`, or
