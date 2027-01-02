@@ -528,7 +528,7 @@ async function postBatch(
       refreshedAfterUnauthorized = true;
       continue;
     }
-    if (!isRetryableStatus(response.status)) throw lastError;
+    if (!isRetryableStatus(response.status) && !isPlatformChallenge(response)) throw lastError;
 
     if (attempt + 1 < maxAttempts) {
       const delayMs = retryDelayMs(response, attempt, maxRetryDelayMs, random);
@@ -542,6 +542,14 @@ async function postBatch(
 
 function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+/**
+ * Vercel's bot protection can answer with a challenge (usually a 403) before
+ * the request reaches trAIce. trAIce did not refuse the events, so retry.
+ */
+function isPlatformChallenge(response: Response): boolean {
+  return response.headers.get("x-vercel-mitigated")?.trim().toLowerCase() === "challenge";
 }
 
 function retryDelayMs(response: Response, attempt: number, capMs: number, random: () => number): number {
